@@ -140,7 +140,7 @@ export const SAMPLE_TYPO_SNIPPETS = [
   { label: "Common typos", text: "teh recieve definately enviroment " },
   { label: "Transpositions", text: "hte taht adn becuase wierd " },
   { label: "Homophones (AI)", text: "Their going to check if its working and what affect it has on the build." },
-  { label: "Shortcut expansion", text: "omw to test the tuari extention " },
+  { label: "System macro (;stat)", text: ";stat" },
 ];
 
 export const EDITOR_PRESETS: EditorPreset[] = [
@@ -150,7 +150,15 @@ export const EDITOR_PRESETS: EditorPreset[] = [
     hostLabel: "mail.example.com",
     placeholder: "Type a message and press Space after any typo...",
     initialText:
-      "Hi team, thanks for teh quick review. Try typing a typo like recieve or definately and hit Space to watch the local autoTrie fix it instantly. If you press Backspace, edit a word, and hit Space again, EkaKey learns your habit.",
+      "Hi team, thanks for teh quick review. Try typing a typo like recieve or definately and hit Space to watch the local autoTrie fix it instantly. Type ;stat and hit Space to test a multi-line snippet template.",
+  },
+  {
+    id: "novel",
+    label: "Webnovel Draft",
+    hostLabel: "novel.example.com",
+    placeholder: "Draft a chapter. Try ;stat, ;ch, ;break, or the Write Assist bar below...",
+    initialText:
+      "Rain swept across the stone terrace of the Azure Cloud Sect. Lin Chen stood beside the courtyard railing, rolling a pale Jade Spirit Pill between his fingers.\n\n\"You're early,\" a voice drifted from the corridor behind him.",
   },
   {
     id: "chat",

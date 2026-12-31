@@ -1,18 +1,23 @@
 import React, { useMemo, useState } from "react";
 import { Copy, Check, Download, FileCode2 } from "lucide-react";
 import { generateExtensionFiles } from "../engine/extensionGenerator";
-import type { CorrectionRule, EngineSettings } from "../types/ekakey";
+import type { CorrectionRule, EngineSettings, SnippetTemplate } from "../types/ekakey";
 
 interface ExportExtensionViewProps {
   rules: CorrectionRule[];
   settings: EngineSettings;
+  snippets: SnippetTemplate[];
 }
 
 export const ExportExtensionView: React.FC<ExportExtensionViewProps> = ({
   rules,
   settings,
+  snippets,
 }) => {
-  const files = useMemo(() => generateExtensionFiles(rules, settings), [rules, settings]);
+  const files = useMemo(
+    () => generateExtensionFiles(rules, settings, snippets),
+    [rules, settings, snippets]
+  );
   const [selectedName, setSelectedName] = useState<string>("manifest.json");
   const [copiedName, setCopiedName] = useState<string | null>(null);
   const [downloadedCount, setDownloadedCount] = useState<number>(0);
@@ -57,7 +62,8 @@ export const ExportExtensionView: React.FC<ExportExtensionViewProps> = ({
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Generated live from your current{" "}
-            <span className="font-mono tabular-nums">{rules.length}</span> rules and settings. Load unpacked in Chrome, Edge, or Brave with zero build step.
+            <span className="font-mono tabular-nums">{rules.length}</span> rules and{" "}
+            <span className="font-mono tabular-nums">{snippets.length}</span> snippet macros. Load unpacked in Chrome, Edge, or Brave with zero build step.
           </p>
         </div>
 

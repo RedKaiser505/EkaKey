@@ -1,4 +1,4 @@
-import type { CorrectionRule, EngineSettings } from "../types/ekakey";
+import type { CorrectionRule, EngineSettings, SnippetTemplate } from "../types/ekakey";
 
 export interface GeneratedExtensionFile {
   name: string;
@@ -9,11 +9,16 @@ export interface GeneratedExtensionFile {
 
 export function generateExtensionFiles(
   rules: CorrectionRule[],
-  settings: EngineSettings
+  settings: EngineSettings,
+  snippets: SnippetTemplate[] = []
 ): GeneratedExtensionFile[] {
   const ruleObject: Record<string, string> = {};
   for (const r of rules) {
     ruleObject[r.typo.toLowerCase()] = r.replacement;
+  }
+  const snippetObject: Record<string, string> = {};
+  for (const s of snippets) {
+    snippetObject[s.trigger.toLowerCase()] = s.body;
   }
 
   const manifest = JSON.stringify(
@@ -55,6 +60,7 @@ export function generateExtensionFiles(
 
   const backgroundJs = `// EkaKey MV3 Background Service Worker
 const DEFAULT_RULES = ${JSON.stringify(ruleObject, null, 2)};
+const DEFAULT_SNIPPETS = ${JSON.stringify(snippetObject, null, 2)};
 const DEFAULT_SETTINGS = ${JSON.stringify(
     {
       enabled: settings.enabled,
@@ -68,9 +74,12 @@ const DEFAULT_SETTINGS = ${JSON.stringify(
   )};
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const existing = await chrome.storage.local.get(["ekakeyRules", "ekakeySettings"]);
+  const existing = await chrome.storage.local.get(["ekakeyRules", "ekakeySnippets", "ekakeySettings"]);
   if (!existing.ekakeyRules) {
     await chrome.storage.local.set({ ekakeyRules: DEFAULT_RULES });
+  }
+  if (!existing.ekakeySnippets) {
+    await chrome.storage.local.set({ ekakeySnippets: DEFAULT_SNIPPETS });
   }
   if (!existing.ekakeySettings) {
     await chrome.storage.local.set({ ekakeySettings: DEFAULT_SETTINGS });
@@ -111,27 +120,38 @@ chrome.commands.onCommand.addListener(async (command) => {
 })(window);
 `;
 
-  const contentJs = `// EkaKey Content Script — injects local autocorrect & backspace learning into text inputs
+  const contentJs = `// EkaKey Content Script — injects local autocorrect, snippet macros & backspace learning
 (() => {
   let rulesMap = {};
+  let snippetsMap = {};
   let settings = { enabled: true, visualFx: true, ignorePatterns: [] };
   let ignoreSet = new Set();
   let lastSnapshot = null;
 
   async function hydrate() {
-    const data = await chrome.storage.local.get(["ekakeyRules", "ekakeySettings"]);
+    const data = await chrome.storage.local.get(["ekakeyRules", "ekakeySnippets", "ekakeySettings"]);
     rulesMap = data.ekakeyRules || {};
+    snippetsMap = data.ekakeySnippets || {};
     settings = data.ekakeySettings || settings;
     ignoreSet = new Set((settings.ignorePatterns || []).map((s) => s.toLowerCase()));
   }
 
   chrome.storage.onChanged.addListener((changes) => {
     if (changes.ekakeyRules) rulesMap = changes.ekakeyRules.newValue || {};
+    if (changes.ekakeySnippets) snippetsMap = changes.ekakeySnippets.newValue || {};
     if (changes.ekakeySettings) {
       settings = changes.ekakeySettings.newValue || settings;
       ignoreSet = new Set((settings.ignorePatterns || []).map((s) => s.toLowerCase()));
     }
   });
+
+  function expandBuiltins(text) {
+    const now = new Date();
+    return text
+      .replace(/\\{date\\}/gi, now.toISOString().slice(0, 10))
+      .replace(/\\{time\\}/gi, now.toTimeString().slice(0, 5))
+      .replace(/\\{year\\}/gi, String(now.getFullYear()));
+  }
 
   function showToast(text) {
     if (!settings.visualFx) return;
@@ -185,10 +205,27 @@ chrome.commands.onCommand.addListener(async (command) => {
     const pos = el.selectionStart;
     if (pos == null || pos !== el.selectionEnd) return;
 
+    const before = el.value.slice(0, pos);
+
+    // Check multi-line snippet macro triggers on Space / Enter
+    if (event.key === " " || event.key === "Enter") {
+      const trigMatch = before.match(/(?:^|\\s)([;/!][a-zA-Z0-9_-]+)$/);
+      if (trigMatch) {
+        const trig = trigMatch[1].toLowerCase();
+        const body = snippetsMap[trig];
+        if (body) {
+          event.preventDefault();
+          const expanded = expandBuiltins(body) + (event.key === "Enter" ? "\\n" : " ");
+          el.setRangeText(expanded, pos - trig.length, pos, "end");
+          showToast(\`Expanded \${trig}\`);
+          return;
+        }
+      }
+    }
+
     const triggerKeys = [" ", ".", ",", "!", "?", ";"];
     if (!triggerKeys.includes(event.key)) return;
 
-    const before = el.value.slice(0, pos);
     const match = before.match(/([A-Za-z']+)$/);
     if (!match) return;
 

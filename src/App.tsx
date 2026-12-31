@@ -10,16 +10,19 @@ import {
   Sun,
   Moon,
   Power,
+  FileText,
 } from "lucide-react";
 import {
   CORE_VOCABULARY,
   DEFAULT_IGNORE_PATTERNS,
   INITIAL_RULES,
 } from "./data/dictionarySeed";
+import { INITIAL_GLOSSARY, INITIAL_SNIPPETS } from "./data/snippetSeed";
 import { buildAutoTrie } from "./engine/autoTrie";
 import { ClientRateLimitShield } from "./engine/rateLimitShield";
 import { playCue } from "./engine/soundCue";
 import { TypingSandbox } from "./components/TypingSandbox";
+import { SnippetsView } from "./components/SnippetsView";
 import { DictionaryView } from "./components/DictionaryView";
 import { ShieldView } from "./components/ShieldView";
 import { ExportExtensionView } from "./components/ExportExtensionView";
@@ -31,18 +34,25 @@ import type {
   CorrectionRule,
   CorrectionSource,
   EngineSettings,
+  GlossaryEntry,
   NavSection,
   ShieldMetrics,
+  SnippetTemplate,
+  WriteAssistAction,
+  WriteAssistResponse,
 } from "./types/ekakey";
 
 const STORAGE_RULES_KEY = "ekakey_studio_rules_v1";
 const STORAGE_SETTINGS_KEY = "ekakey_studio_settings_v1";
 const STORAGE_THEME_KEY = "ekakey_studio_theme_v1";
+const STORAGE_SNIPPETS_KEY = "ekakey_studio_snippets_v1";
+const STORAGE_GLOSSARY_KEY = "ekakey_studio_glossary_v1";
 
 const DEFAULT_SETTINGS: EngineSettings = {
   enabled: true,
   mode: "hybrid",
   aiTone: "natural",
+  writeAssistStyle: "xianxia",
   autoCorrectOnSpace: true,
   visualFx: true,
   soundCue: false,
@@ -53,14 +63,14 @@ const DEFAULT_SETTINGS: EngineSettings = {
   ignorePatterns: DEFAULT_IGNORE_PATTERNS,
 };
 
-function loadInitialRules(): CorrectionRule[] {
+function loadArray<T>(key: string, fallback: T[]): T[] {
   try {
-    const raw = localStorage.getItem(STORAGE_RULES_KEY);
-    if (!raw) return INITIAL_RULES;
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : INITIAL_RULES;
+    return Array.isArray(parsed) ? parsed : fallback;
   } catch {
-    return INITIAL_RULES;
+    return fallback;
   }
 }
 
@@ -93,6 +103,7 @@ function loadInitialTheme(): "light" | "dark" {
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Keyboard }> = [
   { id: "sandbox", label: "Typing Sandbox", icon: Keyboard },
+  { id: "snippets", label: "Snippets & Lore", icon: FileText },
   { id: "dictionary", label: "autoTrie Rules", icon: BookOpen },
   { id: "shield", label: "Engine & Shield", icon: Shield },
   { id: "export", label: "MV3 Extension", icon: Package },
@@ -103,7 +114,16 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>("sandbox");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(loadInitialTheme);
-  const [rules, setRules] = useState<CorrectionRule[]>(loadInitialRules);
+  const [rules, setRules] = useState<CorrectionRule[]>(() => {
+    const loaded = loadArray<CorrectionRule>(STORAGE_RULES_KEY, INITIAL_RULES);
+    return loaded.length > 0 ? loaded : INITIAL_RULES;
+  });
+  const [snippets, setSnippets] = useState<SnippetTemplate[]>(() =>
+    loadArray<SnippetTemplate>(STORAGE_SNIPPETS_KEY, INITIAL_SNIPPETS)
+  );
+  const [glossary, setGlossary] = useState<GlossaryEntry[]>(() =>
+    loadArray<GlossaryEntry>(STORAGE_GLOSSARY_KEY, INITIAL_GLOSSARY)
+  );
   const [settings, setSettings] = useState<EngineSettings>(loadInitialSettings);
   const [history, setHistory] = useState<CorrectionEvent[]>([]);
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
@@ -117,6 +137,7 @@ export default function App() {
     response: AiRewriteResponse;
     sourceText: string;
   } | null>(null);
+  const [assistResult, setAssistResult] = useState<WriteAssistResponse | null>(null);
   const [aiNotice, setAiNotice] = useState<{
     type: "error" | "cooldown" | "cache";
     message: string;
@@ -137,14 +158,10 @@ export default function App() {
   const [cooldownSecLeft, setCooldownSecLeft] = useState(0);
   const [cacheSize, setCacheSize] = useState(0);
 
-  // Sync theme class on <html>
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === "dark") {
-      root.classList.add("dark");
-    } else {
-      root.classList.remove("dark");
-    }
+    if (theme === "dark") root.classList.add("dark");
+    else root.classList.remove("dark");
     try {
       localStorage.setItem(STORAGE_THEME_KEY, theme);
     } catch {
@@ -152,7 +169,6 @@ export default function App() {
     }
   }, [theme]);
 
-  // Persist rules and settings locally
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_RULES_KEY, JSON.stringify(rules));
@@ -160,6 +176,22 @@ export default function App() {
       // ignore
     }
   }, [rules]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SNIPPETS_KEY, JSON.stringify(snippets));
+    } catch {
+      // ignore
+    }
+  }, [snippets]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_GLOSSARY_KEY, JSON.stringify(glossary));
+    } catch {
+      // ignore
+    }
+  }, [glossary]);
 
   useEffect(() => {
     shieldRef.current.setMaxRpm(settings.maxRequestsPerMinute);
@@ -174,7 +206,6 @@ export default function App() {
     }
   }, [settings]);
 
-  // Periodically refresh token bucket refill & cooldown countdown
   useEffect(() => {
     const timer = window.setInterval(() => {
       const cooldownUntil = shieldRef.current.getCooldownUntil();
@@ -209,7 +240,6 @@ export default function App() {
     }, 2000);
   }, []);
 
-  // Global Ctrl+Alt+D / Cmd+Option+D toggle mirroring EkaKey
   useEffect(() => {
     const onGlobalKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
@@ -241,11 +271,7 @@ export default function App() {
         const idx = prev.findIndex((r) => r.typo.toLowerCase() === lower);
         if (idx === -1) return prev;
         const copy = [...prev];
-        copy[idx] = {
-          ...copy[idx],
-          count: copy[idx].count + 1,
-          updatedAt: Date.now(),
-        };
+        copy[idx] = { ...copy[idx], count: copy[idx].count + 1, updatedAt: Date.now() };
         return copy;
       });
       setHistory((prev) => [
@@ -262,6 +288,80 @@ export default function App() {
     },
     []
   );
+
+  const handleSnippetExpanded = useCallback((snippet: SnippetTemplate, expanded: string) => {
+    setMetrics((prev) => ({ ...prev, localHits: prev.localHits + 1 }));
+    setSnippets((prev) =>
+      prev.map((s) =>
+        s.id === snippet.id ? { ...s, count: s.count + 1, updatedAt: Date.now() } : s
+      )
+    );
+    setHistory((prev) => [
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        original: snippet.trigger,
+        replacement: expanded.replace(/\n/g, " "),
+        kind: "snippet",
+        source: `Macro · ${snippet.title}`,
+        timestamp: Date.now(),
+      },
+      ...prev.slice(0, 49),
+    ]);
+  }, []);
+
+  const handleSaveSnippet = useCallback(
+    (data: Omit<SnippetTemplate, "id" | "count" | "updatedAt">, editId?: string) => {
+      if (editId) {
+        setSnippets((prev) =>
+          prev.map((s) =>
+            s.id === editId ? { ...s, ...data, updatedAt: Date.now() } : s
+          )
+        );
+        showNotice(`Updated macro ${data.trigger}`);
+      } else {
+        setSnippets((prev) => [
+          {
+            ...data,
+            id: `snip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            count: 0,
+            updatedAt: Date.now(),
+          },
+          ...prev,
+        ]);
+        showNotice(`Saved macro ${data.trigger}`);
+      }
+    },
+    [showNotice]
+  );
+
+  const handleDeleteSnippet = useCallback((id: string) => {
+    setSnippets((prev) => prev.filter((s) => s.id !== id));
+  }, []);
+
+  const handleResetSnippets = useCallback(() => {
+    setSnippets(INITIAL_SNIPPETS);
+    showNotice("Reset snippet templates to defaults.");
+  }, [showNotice]);
+
+  const handleAddGlossary = useCallback(
+    (entry: Omit<GlossaryEntry, "id">) => {
+      setGlossary((prev) => [
+        { ...entry, id: `gl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` },
+        ...prev,
+      ]);
+      showNotice(`Added lore term: ${entry.term}`);
+    },
+    [showNotice]
+  );
+
+  const handleDeleteGlossary = useCallback((id: string) => {
+    setGlossary((prev) => prev.filter((g) => g.id !== id));
+  }, []);
+
+  const handleResetGlossary = useCallback(() => {
+    setGlossary(INITIAL_GLOSSARY);
+    showNotice("Reset lore glossary to defaults.");
+  }, [showNotice]);
 
   const handleAddOrUpdateRule = useCallback(
     (typo: string, replacement: string, source: CorrectionSource) => {
@@ -324,9 +424,7 @@ export default function App() {
     const clean = word.trim();
     if (!clean) return;
     setSettings((prev) => {
-      const exists = prev.ignorePatterns.some(
-        (p) => p.toLowerCase() === clean.toLowerCase()
-      );
+      const exists = prev.ignorePatterns.some((p) => p.toLowerCase() === clean.toLowerCase());
       if (exists) return prev;
       return { ...prev, ignorePatterns: [...prev.ignorePatterns, clean] };
     });
@@ -335,16 +433,38 @@ export default function App() {
   const handleRemoveIgnore = useCallback((word: string) => {
     setSettings((prev) => ({
       ...prev,
-      ignorePatterns: prev.ignorePatterns.filter(
-        (p) => p.toLowerCase() !== word.toLowerCase()
-      ),
+      ignorePatterns: prev.ignorePatterns.filter((p) => p.toLowerCase() !== word.toLowerCase()),
     }));
   }, []);
+
+  const handleAiFailure = useCallback(
+    (outcome: { error: string; code: string; retryAfterMs?: number; aborted?: boolean }) => {
+      if (outcome.aborted) return;
+      const isThrottle =
+        outcome.code === "COOLDOWN" ||
+        outcome.code === "TOKEN_BUCKET" ||
+        outcome.code === "RATE_LIMIT_SHIELD" ||
+        outcome.code === "UPSTREAM_RATE_LIMITED";
+
+      setMetrics((prev) => ({
+        ...prev,
+        throttledCount: isThrottle ? prev.throttledCount + 1 : prev.throttledCount,
+        aiCallsBlocked: !isThrottle ? prev.aiCallsBlocked + 1 : prev.aiCallsBlocked,
+        lastError: outcome.error,
+      }));
+      setAiNotice({ type: isThrottle ? "cooldown" : "error", message: outcome.error });
+      if (outcome.retryAfterMs) {
+        setCooldownSecLeft(Math.ceil(outcome.retryAfterMs / 1000));
+      }
+    },
+    []
+  );
 
   const handleTriggerAiRewrite = useCallback(
     async (text: string, manual: boolean) => {
       if (settings.mode === "offline") return;
       setAiNotice(null);
+      setAssistResult(null);
       setAiLoading(true);
       const outcome = await shieldRef.current.rewrite(text, settings.aiTone);
       setAiLoading(false);
@@ -357,26 +477,7 @@ export default function App() {
       }));
 
       if (!outcome.ok) {
-        if (outcome.aborted) return;
-        const isThrottle =
-          outcome.code === "COOLDOWN" ||
-          outcome.code === "TOKEN_BUCKET" ||
-          outcome.code === "RATE_LIMIT_SHIELD" ||
-          outcome.code === "UPSTREAM_RATE_LIMITED";
-
-        setMetrics((prev) => ({
-          ...prev,
-          throttledCount: isThrottle ? prev.throttledCount + 1 : prev.throttledCount,
-          aiCallsBlocked: !isThrottle ? prev.aiCallsBlocked + 1 : prev.aiCallsBlocked,
-          lastError: outcome.error,
-        }));
-        setAiNotice({
-          type: isThrottle ? "cooldown" : "error",
-          message: outcome.error,
-        });
-        if (outcome.retryAfterMs) {
-          setCooldownSecLeft(Math.ceil(outcome.retryAfterMs / 1000));
-        }
+        handleAiFailure(outcome);
         return;
       }
 
@@ -398,28 +499,94 @@ export default function App() {
 
       setAiSuggestion({ response: outcome.data, sourceText: text });
     },
-    [settings.mode, settings.aiTone]
+    [settings.mode, settings.aiTone, handleAiFailure]
+  );
+
+  const handleTriggerWriteAssist = useCallback(
+    async (text: string, action: WriteAssistAction) => {
+      if (settings.mode === "offline") return;
+      setAiNotice(null);
+      setAiSuggestion(null);
+      setAiLoading(true);
+      const outcome = await shieldRef.current.assist({
+        text,
+        action,
+        style: settings.writeAssistStyle,
+        glossary,
+      });
+      setAiLoading(false);
+      setCacheSize(shieldRef.current.getCacheSize());
+      setMetrics((prev) => ({
+        ...prev,
+        tokensRemaining: shieldRef.current.getTokensRemaining(),
+        cooldownUntil: shieldRef.current.getCooldownUntil(),
+        circuitState: shieldRef.current.getCooldownUntil() ? "cooldown" : "closed",
+      }));
+
+      if (!outcome.ok) {
+        handleAiFailure(outcome);
+        return;
+      }
+
+      if (outcome.cacheHit) {
+        setMetrics((prev) => ({ ...prev, aiCacheHits: prev.aiCacheHits + 1 }));
+        setAiNotice({
+          type: "cache",
+          message: "Served instantly from the local LRU cache — zero API quota used.",
+        });
+      } else {
+        setMetrics((prev) => ({
+          ...prev,
+          aiCallsSent: prev.aiCallsSent + 1,
+          lastModel: outcome.data.model ?? "gemini-helium",
+        }));
+      }
+
+      setAssistResult(outcome.data);
+    },
+    [settings.mode, settings.writeAssistStyle, glossary, handleAiFailure]
   );
 
   const handleAcceptAiSuggestion = useCallback(
     (_correctedText: string, changes: AiRewriteChange[]) => {
       if (changes.length > 0) {
-        setHistory((prev) => [
-          ...changes.slice(0, 6).map((c) => ({
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            original: c.original,
-            replacement: c.revised,
-            kind: "ai" as const,
-            source: `AI · ${c.reason}`,
-            timestamp: Date.now(),
-          })),
-          ...prev,
-        ].slice(0, 50));
+        setHistory((prev) =>
+          [
+            ...changes.slice(0, 6).map((c) => ({
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              original: c.original,
+              replacement: c.revised,
+              kind: "ai" as const,
+              source: `AI · ${c.reason}`,
+              timestamp: Date.now(),
+            })),
+            ...prev,
+          ].slice(0, 50)
+        );
       }
       setAiSuggestion(null);
       setAiNotice(null);
     },
     []
+  );
+
+  const handleAcceptAssistResult = useCallback(
+    (mode: "append" | "replace", text: string) => {
+      setHistory((prev) => [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          original: mode === "append" ? "Append" : "Replace",
+          replacement: text.slice(0, 48) + (text.length > 48 ? "…" : ""),
+          kind: "ai",
+          source: `Write Assist · ${assistResult?.action ?? "draft"}`,
+          timestamp: Date.now(),
+        },
+        ...prev.slice(0, 49),
+      ]);
+      setAssistResult(null);
+      setAiNotice(null);
+    },
+    [assistResult]
   );
 
   const handleUndoHistoryItem = useCallback((ev: CorrectionEvent) => {
@@ -429,7 +596,7 @@ export default function App() {
   const handleClearCache = useCallback(() => {
     shieldRef.current.clearCache();
     setCacheSize(0);
-    showNotice("Cleared client LRU rewrite cache.");
+    showNotice("Cleared client LRU cache.");
   }, [showNotice]);
 
   const handleResetCircuit = useCallback(() => {
@@ -488,13 +655,9 @@ export default function App() {
             </span>
           </div>
           <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-            <span>Active mode</span>
-            <span className="font-medium text-slate-900 dark:text-slate-100">
-              {settings.mode === "hybrid"
-                ? "Hybrid"
-                : settings.mode === "offline"
-                  ? "Offline Trie"
-                  : "AI Rewrite"}
+            <span>Macros / lore</span>
+            <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {snippets.length} / {glossary.length}
             </span>
           </div>
           <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
@@ -557,7 +720,6 @@ export default function App() {
 
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Clean Single-Row Header */}
         <header className="h-14 shrink-0 sticky top-0 z-30 flex items-center justify-between gap-4 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -570,7 +732,9 @@ export default function App() {
             </button>
             <div className="text-sm text-slate-500 dark:text-slate-400 truncate whitespace-nowrap">
               <span>Workspace</span>
-              <span className="mx-2 text-slate-300 dark:text-slate-700" aria-hidden="true">/</span>
+              <span className="mx-2 text-slate-300 dark:text-slate-700" aria-hidden="true">
+                /
+              </span>
               <span className="font-medium text-slate-900 dark:text-slate-100">
                 {currentNavLabel}
               </span>
@@ -607,36 +771,54 @@ export default function App() {
           </div>
         </header>
 
-        {/* Global Toast Notice */}
         {globalNotice && (
           <div className="fixed bottom-5 right-5 z-40 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-indigo-600 text-white text-xs font-medium shadow-md animate-ekakey-pop">
             {globalNotice}
           </div>
         )}
 
-        {/* Active View */}
         <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
           {activeNav === "sandbox" && (
             <TypingSandbox
               trie={trie}
               rules={rules}
+              snippets={snippets}
+              glossary={glossary}
               settings={settings}
               metrics={metrics}
               history={history}
               cooldownSecLeft={cooldownSecLeft}
               aiLoading={aiLoading}
               aiSuggestion={aiSuggestion}
+              assistResult={assistResult}
               aiNotice={aiNotice}
               onUpdateSettings={handleUpdateSettings}
               onLocalCorrection={handleLocalCorrection}
+              onSnippetExpanded={handleSnippetExpanded}
               onLearnRule={(typo, replacement) =>
                 handleAddOrUpdateRule(typo, replacement, "learned")
               }
               onAddIgnore={handleAddIgnore}
               onTriggerAiRewrite={handleTriggerAiRewrite}
+              onTriggerWriteAssist={handleTriggerWriteAssist}
               onAcceptAiSuggestion={handleAcceptAiSuggestion}
               onDismissAiSuggestion={() => setAiSuggestion(null)}
+              onAcceptAssistResult={handleAcceptAssistResult}
+              onDismissAssistResult={() => setAssistResult(null)}
               onUndoHistoryItem={handleUndoHistoryItem}
+            />
+          )}
+
+          {activeNav === "snippets" && (
+            <SnippetsView
+              snippets={snippets}
+              glossary={glossary}
+              onSaveSnippet={handleSaveSnippet}
+              onDeleteSnippet={handleDeleteSnippet}
+              onResetSnippets={handleResetSnippets}
+              onAddGlossary={handleAddGlossary}
+              onDeleteGlossary={handleDeleteGlossary}
+              onResetGlossary={handleResetGlossary}
             />
           )}
 
@@ -667,7 +849,11 @@ export default function App() {
           )}
 
           {activeNav === "export" && (
-            <ExportExtensionView rules={rules} settings={settings} />
+            <ExportExtensionView
+              rules={rules}
+              settings={settings}
+              snippets={snippets}
+            />
           )}
 
           {activeNav === "blueprint" && <BlueprintView />}

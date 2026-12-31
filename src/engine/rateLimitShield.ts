@@ -1,7 +1,19 @@
-import type { AiRewriteResponse, AiTone } from "../types/ekakey";
+import type {
+  AiRewriteResponse,
+  AiTone,
+  GlossaryEntry,
+  WriteAssistAction,
+  WriteAssistResponse,
+  WriteAssistStyle,
+} from "../types/ekakey";
 
 interface CachedEntry {
   data: AiRewriteResponse;
+  expiresAt: number;
+}
+
+interface CachedAssistEntry {
+  data: WriteAssistResponse;
   expiresAt: number;
 }
 
@@ -10,6 +22,7 @@ const CLIENT_CACHE_MAX = 80;
 
 export class ClientRateLimitShield {
   private cache = new Map<string, CachedEntry>();
+  private assistCache = new Map<string, CachedAssistEntry>();
   private tokens: number;
   private maxRpm: number;
   private lastRefillAt: number = Date.now();
@@ -50,11 +63,12 @@ export class ClientRateLimitShield {
   }
 
   getCacheSize(): number {
-    return this.cache.size;
+    return this.cache.size + this.assistCache.size;
   }
 
   clearCache(): void {
     this.cache.clear();
+    this.assistCache.clear();
   }
 
   resetCircuit(): void {
@@ -82,7 +96,6 @@ export class ClientRateLimitShield {
       this.cache.delete(key);
       return null;
     }
-    // Refresh recency
     this.cache.delete(key);
     this.cache.set(key, entry);
     return { ...entry.data, cached: true };
@@ -195,6 +208,132 @@ export class ClientRateLimitShield {
       return {
         ok: false,
         error: "Could not reach the rewrite server. Local autoTrie remains active.",
+        code: "NETWORK_ERROR",
+      };
+    } finally {
+      if (this.inFlight === controller) {
+        this.inFlight = null;
+      }
+    }
+  }
+
+  async assist(params: {
+    text: string;
+    action: WriteAssistAction;
+    style: WriteAssistStyle;
+    glossary: GlossaryEntry[];
+  }): Promise<
+    | { ok: true; data: WriteAssistResponse; cacheHit: boolean }
+    | { ok: false; error: string; code: string; retryAfterMs?: number; aborted?: boolean }
+  > {
+    const trimmed = params.text.trim();
+    if (!trimmed) {
+      return { ok: false, error: "Write a line or paragraph first.", code: "EMPTY" };
+    }
+
+    const glossaryKey = params.glossary.map((g) => `${g.term}:${g.category}`).join("|");
+    const cacheKey = `${params.action}::${params.style}::${glossaryKey}::${trimmed.replace(/\s+/g, " ")}`;
+    const entry = this.assistCache.get(cacheKey);
+    if (entry && entry.expiresAt > Date.now()) {
+      return { ok: true, data: { ...entry.data, cached: true }, cacheHit: true };
+    }
+
+    this.refill();
+    const now = Date.now();
+    if (this.cooldownUntil && now < this.cooldownUntil) {
+      const waitSec = Math.ceil((this.cooldownUntil - now) / 1000);
+      return {
+        ok: false,
+        error: `Cooldown active for ${waitSec}s to prevent rate limiting. Local snippets and autoTrie stay active.`,
+        code: "COOLDOWN",
+        retryAfterMs: this.cooldownUntil - now,
+      };
+    }
+
+    if (this.tokens < 1) {
+      const needed = 1 - this.tokens;
+      const waitMs = Math.ceil(needed / (this.maxRpm / 60000));
+      return {
+        ok: false,
+        error: `Client token bucket paused AI requests for ${Math.ceil(waitMs / 1000)}s.`,
+        code: "TOKEN_BUCKET",
+        retryAfterMs: waitMs,
+      };
+    }
+
+    this.cancelPending();
+    const controller = new AbortController();
+    this.inFlight = controller;
+    this.tokens = Math.max(0, this.tokens - 1);
+
+    try {
+      const res = await fetch("/api/assist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: trimmed,
+          action: params.action,
+          style: params.style,
+          glossary: params.glossary.slice(0, 15).map((g) => ({
+            term: g.term,
+            category: g.category,
+            note: g.note,
+          })),
+        }),
+        signal: controller.signal,
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as Partial<WriteAssistResponse> & {
+        error?: string;
+        code?: string;
+        retryAfterMs?: number;
+      };
+
+      if (!res.ok) {
+        if (res.status === 429) {
+          const retryMs = typeof payload.retryAfterMs === "number" ? payload.retryAfterMs : 20000;
+          this.cooldownUntil = Date.now() + retryMs;
+          return {
+            ok: false,
+            error: payload.error || "Rate limited. Switched to offline cooldown.",
+            code: payload.code || "RATE_LIMITED",
+            retryAfterMs: retryMs,
+          };
+        }
+        return {
+          ok: false,
+          error: payload.error || "Write Assist request failed.",
+          code: payload.code || "HTTP_ERROR",
+        };
+      }
+
+      const data: WriteAssistResponse = {
+        text: typeof payload.text === "string" ? payload.text : "",
+        notes: Array.isArray(payload.notes) ? payload.notes : [],
+        cached: Boolean(payload.cached),
+        action: params.action,
+        serverTokensRemaining: payload.serverTokensRemaining,
+        model: payload.model,
+      };
+
+      this.assistCache.set(cacheKey, {
+        data,
+        expiresAt: Date.now() + CLIENT_CACHE_TTL_MS,
+      });
+      while (this.assistCache.size > CLIENT_CACHE_MAX) {
+        const oldest = this.assistCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.assistCache.delete(oldest);
+      }
+
+      return { ok: true, data, cacheHit: Boolean(payload.cached) };
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return { ok: false, error: "Request cancelled.", code: "ABORTED", aborted: true };
+      }
+      return {
+        ok: false,
+        error: "Could not reach the Write Assist server. Local tools remain active.",
         code: "NETWORK_ERROR",
       };
     } finally {
