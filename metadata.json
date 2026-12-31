@@ -1,0 +1,6 @@
+{
+  "name": "EkaKey Studio",
+  "description": "Browser-extension autocorrect studio with adaptive autoTrie learning, rate-limit-shielded hybrid AI rewriting, downloadable MV3 starter files, and a Windows-first Tauri + Rust + React desktop blueprint.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
